@@ -1,0 +1,14 @@
+{
+  "AppVersion": "1.0.0",
+  "Title": "Living Water Wallpaper",
+  "Thumbnail": "assets/icon.png",
+  "Preview": "assets/preview.gif",
+  "Desc": "Interactive animated ocean wallpaper with dynamic time-of-day, weather integration, sparkles, waves and mouse ripples.",
+  "Author": "Tanisha Thapa",
+  "License": "MIT",
+  "Contact": "",
+  "Type": 1,
+  "FileName": "index.html",
+  "Arguments": null,
+  "IsAbsolutePath": false
+}
