@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Living Water Wallpaper — Prototype</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; height: 100%; background: #000; }
+  canvas { display: block; }
+  body.idle { cursor: none; }
+</style>
+</head>
+<body>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from "three";
+
+// ---------- Renderer / Scene / Camera ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 500);
+camera.position.set(0, -2.6, 2.4);
+camera.lookAt(0, 0.4, 0);
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ---------- Water plane ----------
+// Large enough to hide edges at the original camera angle; dense enough for ripples
+const PLANE_SIZE = 32;
+const SEGMENTS = 280;
+const geometry = new THREE.PlaneGeometry(PLANE_SIZE, PLANE_SIZE, SEGMENTS, SEGMENTS);
+
+const MAX_RIPPLES = 30;
+const rippleData = new Float32Array(MAX_RIPPLES * 3); // x, y, startTime (or -1 if unused)
+for (let i = 0; i < MAX_RIPPLES; i++) rippleData[i * 3 + 2] = -1;
+
+const uniforms = {
+  uTime: { value: 0 },
+  uAmplitude: { value: 0.05 },
+  uFrequency: { value: 2.4 },
+  uSpeed: { value: 0.6 },
+  uRipples: { value: rippleData },
+  uRippleCount: { value: MAX_RIPPLES },
+  uWaterColor: { value: new THREE.Color("#4FAFFF") },
+  uLightColor: { value: new THREE.Color("#FFFFFF") },
+  uLightDir: { value: new THREE.Vector3(0, 0.4, 1) },
+  uSparkleIntensity: { value: 1.0 },
+  uIsNight: { value: 0.0 },
+};
+
+const vertexShader = `
+  uniform float uTime;
+  uniform float uAmplitude;
+  uniform float uFrequency;
+  uniform float uSpeed;
+  uniform vec3 uRipples[${MAX_RIPPLES}];
+  uniform float uRippleCount;
+
+  varying float vHeight;
+  varying vec3 vNormalV;
+  varying vec3 vPosV;
+
+  float waveH(vec2 p, float t) {
+    float h = 0.0;
+    h += sin(p.x * uFrequency + t * uSpeed) * uAmplitude;
+    h += sin(p.y * uFrequency * 1.3 + t * uSpeed * 0.8) * uAmplitude * 0.6;
+    h += sin((p.x + p.y) * uFrequency * 0.7 - t * uSpeed * 1.2) * uAmplitude * 0.4;
+    return h;
+  }
+
+  float rippleH(vec2 p) {
+    float h = 0.0;
+    for (int i = 0; i < ${MAX_RIPPLES}; i++) {
+      if (float(i) >= uRippleCount) break;
+      vec3 r = uRipples[i];
+      if (r.z < 0.0) continue;
+      float age = uTime - r.z;
+      if (age < 0.0 || age > 3.0) continue;
+      float d = distance(p, r.xy);
+      float radius = age * 1.4;
+      float ring = exp(-pow(d - radius, 2.0) * 28.0);
+      float decay = exp(-age * 1.1);
+      h += ring * decay * 0.2;
+    }
+    return h;
+  }
+
+  void main() {
+    vec3 pos = position;
+    float h = waveH(pos.xy, uTime) + rippleH(pos.xy);
+    pos.z += h;
+    vHeight = h;
+    vPosV = pos;
+
+    float eps = 0.06;
+    float hx = waveH(pos.xy + vec2(eps, 0.0), uTime) + rippleH(pos.xy + vec2(eps, 0.0));
+    float hy = waveH(pos.xy + vec2(0.0, eps), uTime) + rippleH(pos.xy + vec2(0.0, eps));
+    vec3 tx = vec3(eps, 0.0, hx - h);
+    vec3 ty = vec3(0.0, eps, hy - h);
+    vNormalV = normalize(cross(tx, ty));
+
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+  }
+`;
+
+const fragmentShader = `
+  uniform vec3 uWaterColor;
+  uniform vec3 uLightColor;
+  uniform vec3 uLightDir;
+  uniform float uSparkleIntensity;
+  uniform float uTime;
+  uniform float uIsNight;
+
+  varying float vHeight;
+  varying vec3 vNormalV;
+  varying vec3 vPosV;
+
+  float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+
+  // Soft four-point ✦ — vertical arm, horizontal arm, bright center
+  float star(vec2 uv) {
+    vec2 a = abs(uv);
+    float core = smoothstep(0.2, 0.0, length(uv));
+    float vArm = smoothstep(0.08 + a.y * 0.32, 0.0, a.x) * smoothstep(0.55, 0.02, a.y);
+    float hArm = smoothstep(0.08 + a.x * 0.32, 0.0, a.y) * smoothstep(0.55, 0.02, a.x);
+    return clamp(max(core * 1.55, max(vArm, hArm)), 0.0, 1.0);
+  }
+
+  void main() {
+    vec3 normal = normalize(vNormalV);
+    vec3 viewDir = normalize(vec3(0.0, -0.4, 1.0));
+    vec3 lightDir = normalize(uLightDir);
+    vec3 reflectDir = reflect(-lightDir, normal);
+
+    float specPower = mix(80.0, 40.0, uIsNight);
+    float spec = pow(max(dot(reflectDir, viewDir), 0.0), specPower);
+    // Soft night-like specular for shimmer day and night
+    float sparkleSpec = pow(max(dot(reflectDir, viewDir), 0.0), 40.0);
+
+    // --- sparkle generation (night-like day & night) ---
+    const float CELL_DENSITY = 55.0;
+    float scroll = uTime * 0.6;
+    vec2 grid = vPosV.xy * CELL_DENSITY + scroll;
+    vec2 cell = floor(grid);
+    float n = hash(cell);
+    float threshold = 0.955;
+
+    // Random center within the cell — organic scatter, no lattice
+    float rx = hash(cell + vec2(12.7, 5.3));
+    float ry = hash(cell + vec2(4.9, 19.2));
+    vec2 local = fract(grid) - vec2(rx, ry);
+
+    float angle = fract(n * 52.9829189) * 6.28318530718;
+    float ca = cos(angle);
+    float sa = sin(angle);
+    mat2 rot = mat2(ca, sa, -sa, ca);
+    float scale = mix(4.5, 2.0, sparkleSpec);
+    float shape = star(rot * local * scale);
+
+    float glint = shape * step(threshold, n) * sparkleSpec * uSparkleIntensity;
+
+    // --- final color composition ---
+    vec3 color = uWaterColor;
+    color += uLightColor * spec * (uIsNight > 0.5 ? 0.15 : 0.35);
+    color += vec3(1.0, 0.98, 0.9) * glint;
+    color -= vec3(0.025) * (0.5 - vHeight);
+
+    gl_FragColor = vec4(color, 1.0);
+  }
+`;
+
+const material = new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader });
+const water = new THREE.Mesh(geometry, material);
+scene.add(water);
+
+// ---------- Time-of-day (continuous, no hard cuts) ----------
+const KEYFRAMES = [
+  { h: 5,  water: "#102040", light: "#BFD8FF", sparkle: 0.35, night: 1 }, // pre-dawn
+  { h: 7,  water: "#7BC6FF", light: "#FFE27A", sparkle: 1.0,  night: 0 }, // morning
+  { h: 12, water: "#4FAFFF", light: "#FFFFFF", sparkle: 1.0,  night: 0 }, // noon
+  { h: 18, water: "#3E7AA8", light: "#FFA24D", sparkle: 0.9,  night: 0 }, // sunset
+  { h: 20, water: "#102040", light: "#BFD8FF", sparkle: 0.35, night: 1 }, // night
+  { h: 29, water: "#102040", light: "#BFD8FF", sparkle: 0.35, night: 1 }, // wrap (5+24)
+];
+
+const c1 = new THREE.Color(), c2 = new THREE.Color(), tmpColor = new THREE.Color();
+
+function sampleTimeOfDay(hour) {
+  let h = hour;
+  if (h < KEYFRAMES[0].h) h += 24;
+  for (let i = 0; i < KEYFRAMES.length - 1; i++) {
+    const a = KEYFRAMES[i], b = KEYFRAMES[i + 1];
+    if (h >= a.h && h <= b.h) {
+      const t = (h - a.h) / (b.h - a.h);
+      c1.set(a.water); c2.set(b.water);
+      const water = tmpColor.copy(c1).lerp(c2, t).clone();
+      c1.set(a.light); c2.set(b.light);
+      const light = tmpColor.copy(c1).lerp(c2, t).clone();
+      const sparkle = a.sparkle + (b.sparkle - a.sparkle) * t;
+      const night = a.night + (b.night - a.night) * t;
+      return { water, light, sparkle, night };
+    }
+  }
+  return { water: new THREE.Color(KEYFRAMES[0].water), light: new THREE.Color(KEYFRAMES[0].light), sparkle: 0.35, night: 1 };
+}
+
+// Sun/moon angle: continuous arc across the sky, not a fixed prop
+function lightDirForHour(hour) {
+  const isDay = hour >= 6 && hour <= 18;
+  const cycleHour = isDay ? hour : (hour < 6 ? hour + 12 : hour - 12); // fold night onto same 6-18 arc for the moon
+  const t = (cycleHour - 6) / 12; // 0..1 across the arc
+  const azimuth = (t - 0.5) * 2;        // -1 (left/east) .. 1 (right/west)
+  const elevation = Math.sin(Math.PI * Math.max(0, Math.min(1, t))); // 0..1..0
+  return new THREE.Vector3(azimuth, 0.5, 0.3 + elevation * 0.9).normalize();
+}
+
+let debugOffset = 0; // hours, for the 'D' key demo control
+function getCurrentHour() {
+  const now = new Date();
+  return (now.getHours() + now.getMinutes() / 60 + debugOffset) % 24;
+}
+window.addEventListener("keydown", (e) => {
+  if (e.key.toLowerCase() === "d") debugOffset = (debugOffset + 2) % 24; // nudge 2hrs forward each press
+});
+
+// ---------- Mouse ripples ----------
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const waterPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+const rippleHit = new THREE.Vector3();
+
+let rippleCursor = 0;
+function addRipple(nx, ny, t) {
+  const i = rippleCursor;
+  rippleData[i * 3 + 0] = nx;
+  rippleData[i * 3 + 1] = ny;
+  rippleData[i * 3 + 2] = t;
+  rippleCursor = (rippleCursor + 1) % MAX_RIPPLES;
+}
+
+let lastRippleTime = 0;
+window.addEventListener("mousemove", (e) => {
+  const now = performance.now() / 1000;
+  if (now - lastRippleTime < 0.04) return; // throttle
+  lastRippleTime = now;
+  pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+  pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  if (raycaster.ray.intersectPlane(waterPlane, rippleHit)) {
+    addRipple(rippleHit.x, rippleHit.y, clock.elapsedTime);
+  }
+});
+
+// idle cursor hide for wallpaper mode
+let idleTimer;
+window.addEventListener("mousemove", () => {
+  document.body.classList.remove("idle");
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => document.body.classList.add("idle"), 3000);
+});
+
+// ---------- Animate ----------
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime();
+  uniforms.uTime.value = t;
+
+  const hour = getCurrentHour();
+  const tod = sampleTimeOfDay(hour);
+  uniforms.uWaterColor.value.copy(tod.water);
+  uniforms.uLightColor.value.copy(tod.light);
+  uniforms.uSparkleIntensity.value = tod.sparkle;
+  uniforms.uIsNight.value = tod.night;
+  uniforms.uLightDir.value.copy(lightDirForHour(hour));
+
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
