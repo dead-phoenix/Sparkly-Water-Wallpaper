@@ -38,11 +38,7 @@ The entry file is `index.html`. Metadata lives in `LivelyInfo.json` / `lively.js
 ├── index.html           # Wallpaper entry (Three.js scene + shaders)
 ├── WeatherManager.js    # Open-Meteo fetch, cache, sunny/cloudy/rain mapping
 ├── lively.json          # Wallpaper metadata
-├── LivelyInfo.json      # Same metadata (used by Lively on import)
-└── assets/
-    ├── icon.png         # Library thumbnail
-    ├── preview.gif      # Animated preview
-    └── README.txt
+└── LivelyInfo.json      # Same metadata (used by Lively on import) 
 ```
 
 ## Controls
